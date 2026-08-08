@@ -6,18 +6,23 @@ import com.fittrack.ai.data.AppDatabase
 
 class FitTrackApplication : Application() {
     companion object {
-        lateinit var database: AppDatabase
+        lateinit var instance: FitTrackApplication
             private set
+
+        val database: AppDatabase by lazy {
+            Room.databaseBuilder(
+                instance.applicationContext,
+                AppDatabase::class.java,
+                "fittrack-db"
+            )
+            .fallbackToDestructiveMigration()
+            .allowMainThreadQueries()
+            .build()
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
-        // Initialize Room database
-        database = Room.databaseBuilder(
-            applicationContext,
-            AppDatabase::class.java,
-            "fittrack-db"
-        ).fallbackToDestructiveMigration()
-            .build()
+        instance = this
     }
 }

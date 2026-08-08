@@ -27,11 +27,17 @@ data class UpdateUiState(
 
 class UpdateViewModel(application: Application) : AndroidViewModel(application) {
     private val updateManager = UpdateManager(application.applicationContext)
-    private val prefs = application.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE)
+    private val prefs by lazy {
+        try {
+            application.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE)
+        } catch (e: Throwable) {
+            null
+        }
+    }
 
     private val _uiState = MutableStateFlow(
         UpdateUiState(
-            autoCheckEnabled = prefs.getBoolean(AppUpdateConfig.KEY_AUTO_CHECK_ENABLED, true),
+            autoCheckEnabled = prefs?.getBoolean(AppUpdateConfig.KEY_AUTO_CHECK_ENABLED, true) ?: true,
             lastCheckTime = getLastCheckTimeString()
         )
     )
@@ -39,17 +45,23 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         // Automatic update check on app launch if enabled and throttled (> 24 hrs)
-        if (_uiState.value.autoCheckEnabled) {
-            val lastCheck = prefs.getLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, 0L)
-            val now = System.currentTimeMillis()
-            if (now - lastCheck >= AppUpdateConfig.AUTO_CHECK_INTERVAL_MS) {
-                checkForUpdates(isManual = false)
+        try {
+            if (_uiState.value.autoCheckEnabled) {
+                val lastCheck = prefs?.getLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, 0L) ?: 0L
+                val now = System.currentTimeMillis()
+                if (now - lastCheck >= AppUpdateConfig.AUTO_CHECK_INTERVAL_MS) {
+                    checkForUpdates(isManual = false)
+                }
             }
+        } catch (e: Throwable) {
+            // Silently swallow errors during background startup update check so app never crashes
         }
     }
 
     fun toggleAutoCheck(enabled: Boolean) {
-        prefs.edit().putBoolean(AppUpdateConfig.KEY_AUTO_CHECK_ENABLED, enabled).apply()
+        try {
+            prefs?.edit()?.putBoolean(AppUpdateConfig.KEY_AUTO_CHECK_ENABLED, enabled)?.apply()
+        } catch (e: Throwable) {}
         _uiState.value = _uiState.value.copy(autoCheckEnabled = enabled)
     }
 
@@ -61,23 +73,33 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         viewModelScope.launch {
-            val result = updateManager.checkLatestRelease()
-            val now = System.currentTimeMillis()
-            prefs.edit().putLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, now).apply()
+            try {
+                val result = updateManager.checkLatestRelease()
+                val now = System.currentTimeMillis()
+                try {
+                    prefs?.edit()?.putLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, now)?.apply()
+                } catch (e: Throwable) {}
 
-            _uiState.value = _uiState.value.copy(
-                isChecking = false,
-                lastCheckTime = getLastCheckTimeString()
-            )
-
-            result.onSuccess { info ->
                 _uiState.value = _uiState.value.copy(
-                    releaseInfo = info,
-                    showDialog = info.isUpdateAvailable || isManual
+                    isChecking = false,
+                    lastCheckTime = getLastCheckTimeString()
                 )
-            }.onFailure { err ->
+
+                result.onSuccess { info ->
+                    _uiState.value = _uiState.value.copy(
+                        releaseInfo = info,
+                        showDialog = info.isUpdateAvailable || isManual
+                    )
+                }.onFailure { err ->
+                    _uiState.value = _uiState.value.copy(
+                        errorMessage = err.localizedMessage ?: "Failed to check for updates.",
+                        showDialog = isManual
+                    )
+                }
+            } catch (e: Throwable) {
                 _uiState.value = _uiState.value.copy(
-                    errorMessage = err.localizedMessage ?: "Failed to check for updates.",
+                    isChecking = false,
+                    errorMessage = e.localizedMessage ?: "Check for updates failed.",
                     showDialog = isManual
                 )
             }
@@ -90,23 +112,39 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.value = _uiState.value.copy(
                 errorMessage = "Android requires permission to install apps from unknown sources."
             )
-            updateManager.openUnknownAppSourcesSettings()
+            try {
+                updateManager.openUnknownAppSourcesSettings()
+            } catch (e: Throwable) {}
             return
         }
 
         viewModelScope.launch {
-            val fileName = "AI_FitTrack_v${info.versionName}.apk"
-            updateManager.downloadApk(info.apkDownloadUrl, fileName).collect { status ->
-                _uiState.value = _uiState.value.copy(downloadStatus = status)
-                if (status is UpdateDownloadStatus.Completed) {
-                    updateManager.launchPackageInstaller(status.apkUri)
+            try {
+                val fileName = "AI_FitTrack_v${info.versionName}.apk"
+                updateManager.downloadApk(info.apkDownloadUrl, fileName).collect { status ->
+                    _uiState.value = _uiState.value.copy(downloadStatus = status)
+                    if (status is UpdateDownloadStatus.Completed) {
+                        try {
+                            updateManager.launchPackageInstaller(status.apkUri)
+                        } catch (e: Throwable) {
+                            _uiState.value = _uiState.value.copy(
+                                downloadStatus = UpdateDownloadStatus.Error("Package installer failed: ${e.localizedMessage}")
+                            )
+                        }
+                    }
                 }
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(
+                    downloadStatus = UpdateDownloadStatus.Error("Download failed: ${e.localizedMessage}")
+                )
             }
         }
     }
 
     fun openSettingsForInstallPermission() {
-        updateManager.openUnknownAppSourcesSettings()
+        try {
+            updateManager.openUnknownAppSourcesSettings()
+        } catch (e: Throwable) {}
     }
 
     fun dismissDialog() {
@@ -114,8 +152,12 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun getLastCheckTimeString(): String {
-        val timestamp = prefs.getLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, 0L)
-        return if (timestamp == 0L) "Never"
-        else SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(timestamp))
+        return try {
+            val timestamp = prefs?.getLong(AppUpdateConfig.KEY_LAST_UPDATE_CHECK_TIMESTAMP, 0L) ?: 0L
+            if (timestamp == 0L) "Never"
+            else SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(timestamp))
+        } catch (e: Throwable) {
+            "Never"
+        }
     }
 }
